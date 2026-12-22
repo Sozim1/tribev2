@@ -21,7 +21,7 @@ São 5 pares de frases, e o [experimento_pt_en.py](experimento_pt_en.py) faz o s
 
 ## Primeiro resultado
 
-Não apareceu efeito: p = 0,442.
+Não apareceu efeito: p = 0,442. **Esse número não vale mais como referência:** ele saiu de vetores de texto errados, como explicado abaixo.
 
 Esse valor subtrai de cada mapa a média do seu idioma. A primeira versão da análise subtraía a média única das
 10 frases e dava p = 0,225. A conta foi trocada depois de ver esse resultado, então é justo mostrar sempre as duas.
@@ -32,6 +32,7 @@ Esse valor subtrai de cada mapa a média do seu idioma. A primeira versão da an
 |---|---|---|
 | O WhisperX transcrevia o português como se fosse inglês | Vale para o código original da Meta, que não tem português. Nas nossas execuções o idioma já ia como `pt` | Resolvido |
 | O LLaMA recebia texto errado | Sim, mas por causa dos **acentos**. O JSON do WhisperX é UTF-8 e o Windows o lia como cp1252: "mãe está" virava "mÃ£e estÃ¡". Afetou 3 das 5 frases em português (2, 3 e 4) | Resolvido |
+| Os vetores do LLaMA não correspondiam às palavras | Este foi o **maior problema**, e vale também para o inglês. Em lote, o tokenizador do `unsloth/Llama-3.2-3B` preenche as frases curtas à esquerda, mas o neuralset corta à direita. A palavra acabava com o vetor de outra posição. Agora processamos uma palavra por vez (`batch_size = 1` no `teste_cpu.py`) | Resolvido |
 | `TRIBE_LANG=portuguese` sozinho dava erro | O neuralset não tem modelo spaCy para português. O remendo só existia no script do experimento e agora está no `tribev2` | Resolvido |
 | Fora do inglês, o WhisperX recusava o comando | O código deixava `--align_model` sem valor. Agora a opção só vai em inglês, e nos outros idiomas o WhisperX escolhe o modelo | Resolvido |
 | Erros no Windows e sem placa NVIDIA | `float16` não roda em CPU, `facebook/tribev2` virava `facebook\tribev2`, o config trazia caminhos de Linux e as figuras reabriam um arquivo temporário | Resolvido |
@@ -43,21 +44,29 @@ Como confirmamos o caso dos acentos:
 - O texto corrompido aparecia nas chaves do cache do LLaMA, ou seja, chegou ao modelo.
 - Com a correção, o WhisperX nos mesmos áudios devolveu as frases 2, 3 e 4 com os acentos certos.
 
-## Resultado depois de corrigir os acentos
+## Resultado depois das correções
 
-Refizemos só as previsões em português, com os **mesmos áudios** de antes, para medir apenas o efeito dos acentos.
+Refizemos as 10 previsões com os **mesmos áudios** de antes, para separar o efeito das correções do efeito de trocar a voz.
 
-| Versão da matriz | Diagonal antes → depois | Fora da diagonal antes → depois | p antes → depois |
+| Etapa | p, mapas brutos | p, menos a média das 10 frases | p, menos a média de cada idioma |
 |---|---|---|---|
-| Mapas brutos | 0,877 → 0,888 | 0,848 → 0,859 | 0,192 → 0,183 |
-| Menos a média das 10 frases | −0,060 → −0,034 | −0,240 → −0,211 | 0,225 → 0,217 |
-| Menos a média de cada idioma | 0,006 → 0,013 | −0,006 → −0,003 | 0,442 → 0,483 |
+| Original | 0,192 | 0,225 | 0,442 |
+| Só os acentos corrigidos | 0,183 | 0,217 | 0,483 |
+| **Acentos e vetores corrigidos** | **0,558** | **0,092** | **0,100** |
 
-- **A conclusão não mudou:** nenhuma versão mostra que a tradução se parece mais com a frase original do que o acaso.
-- **O efeito dos acentos foi pequeno:** a correlação entre o mapa antigo e o novo foi 0,988 na frase 2, 0,996 na 3 e 0,998 na 4.
-- **Controle:** as frases 1 e 5, que não têm acento, deram mapas idênticos aos antigos.
+- **Ainda não há efeito significativo:** nenhum p ficou abaixo de 0,05.
+- **Conferência palavra a palavra:** comparando com o LLaMA rodado direto na frase, só 23 de 75 palavras tinham o vetor certo no cache antigo. Agora são 75 de 75.
+- **Os vetores errados pesavam muito:** a correlação entre o mapa errado e o certo da mesma frase ficou entre 0,70 e 0,99.
+- **Os acentos pesavam pouco:** com os vetores certos, corrigir os acentos dá correlação entre 0,972 e 1,000 com o mapa sem a correção.
 
-Cuidado ao ler: são só 5 pares de frases curtas, então o teste tem pouca força. Não achar efeito aqui não prova que ele não existe.
+Correção de uma conclusão anterior: a primeira versão destas notas dizia que as frases 1 e 5 idênticas serviam de controle.
+Não serviam. Elas saíram iguais porque reaproveitaram do cache os mesmos vetores errados.
+
+### Cuidados ao ler
+
+- São só 5 pares de frases curtas. O menor p possível é 1/120 = 0,008, e um p alto não prova que o efeito não existe.
+- As três versões da matriz usam os mesmos dados, então não contam como três evidências. É preciso escolher a principal **antes** de rodar os áudios novos.
+- O resultado com áudios novos deve ser comparado com a linha em negrito, e não com 0,442.
 
 ## O que ainda falta
 
@@ -81,7 +90,8 @@ eventos = model.get_events_dataframe(audio_path="audios/pt_1.wav")
 previsao, segmentos = model.predict(events=eventos)
 ```
 
-Se trocar um áudio, apague o `.tsv` ao lado dele. Senão a transcrição antiga é reaproveitada.
+Se trocar um áudio, apague o `.tsv` ao lado dele e a pasta `cache`. Senão a transcrição e os vetores antigos são reaproveitados.
+O `experimento_pt_en.py` também reaproveita os `previsao.npy` da pasta `experimento`: enquanto os antigos estiverem lá, ele repete o p = 0,442.
 
 Para conferir a parte de português sem rodar os modelos pesados:
 

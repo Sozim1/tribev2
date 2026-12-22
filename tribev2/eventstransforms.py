@@ -40,13 +40,10 @@ SPLIT_ATTRIBUTES = {
 DEFAULT_LANGUAGE = os.environ.get("TRIBE_LANG", "english")
 
 # shortcut: o neuralset não tem português no mapa de modelos do spaCy; tirar isto se ele passar a ter.
-_spacy_original = nsu.get_spacy_model
-
-
-def _spacy_com_portugues(*, model="", language=""):
+def _spacy_com_portugues(*, model="", language="", _original=nsu.get_spacy_model):
     if language in ("portuguese", "pt"):
-        return _spacy_original(model="pt_core_news_lg")
-    return _spacy_original(model=model, language=language)
+        return _original(model="pt_core_news_lg")
+    return _original(model=model, language=language)
 
 
 nsu.get_spacy_model = _spacy_com_portugues

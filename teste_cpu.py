@@ -20,6 +20,8 @@ CONFIG_CPU |= {f"data.{f}.image.device": "cpu" for f in ["video_feature", "image
 CONFIG_CPU["data.text_feature.model_name"] = "unsloth/Llama-3.2-3B"
 # O config usa 20 processos auxiliares; no Windows cada um reexecuta o script. Pra um texto curto, 0 basta.
 CONFIG_CPU["data.num_workers"] = 0
+# Uma palavra por vez: em lote, o neuralset corta o preenchimento do lado errado e troca os vetores das palavras.
+CONFIG_CPU["data.text_feature.batch_size"] = 1
 
 
 def carregar_modelo(cache_folder):
