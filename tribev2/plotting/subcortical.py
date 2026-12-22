@@ -282,8 +282,7 @@ def plot_subcortical(
     light.set_headlight()
     plotter.add_light(light)
 
-    with tempfile.NamedTemporaryFile(suffix=".png") as tmp:
-        img = plotter.screenshot(tmp.name, return_img=True)
+    img = plotter.screenshot(return_img=True)  # sem arquivo temporário (falha no Windows)
     img = tight_crop(img)
     ax.imshow(img)
     ax.axis("off")

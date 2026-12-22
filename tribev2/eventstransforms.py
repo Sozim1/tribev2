@@ -14,6 +14,7 @@ from pathlib import Path
 
 import exca
 import neuralset.events.etypes as ev
+import neuralset.utils as nsu
 import pandas as pd
 import torch
 
@@ -34,6 +35,21 @@ SPLIT_ATTRIBUTES = {
     "Aliko2020": "task",
     "Li2022": "run",
 }
+
+# Lido uma vez, no import: defina TRIBE_LANG antes de importar o tribev2.
+DEFAULT_LANGUAGE = os.environ.get("TRIBE_LANG", "english")
+
+# shortcut: o neuralset não tem português no mapa de modelos do spaCy; tirar isto se ele passar a ter.
+_spacy_original = nsu.get_spacy_model
+
+
+def _spacy_com_portugues(*, model="", language=""):
+    if language in ("portuguese", "pt"):
+        return _spacy_original(model="pt_core_news_lg")
+    return _spacy_original(model=model, language=language)
+
+
+nsu.get_spacy_model = _spacy_com_portugues
 
 
 def assign_splits(
@@ -88,7 +104,7 @@ class ExtractWordsFromAudio(EventsTransform):
     Language is hard-coded because auto-detection in performed on first 30s of audio, which can be empty e.g. for movies.
     """
 
-    language: str = "english"
+    language: str = DEFAULT_LANGUAGE
     overwrite: bool = False
 
     @staticmethod
@@ -99,13 +115,13 @@ class ExtractWordsFromAudio(EventsTransform):
         import tempfile
 
         language_codes = dict(
-            english="en", french="fr", spanish="es", dutch="nl", chinese="zh"
+            english="en", french="fr", spanish="es", dutch="nl", chinese="zh", portuguese="pt"
         )
         if language not in language_codes:
             raise ValueError(f"Language {language} not supported")
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        compute_type = "float16"
+        compute_type = "float16" if device == "cuda" else "int8"  # float16 não roda em CPU
 
         with tempfile.TemporaryDirectory() as output_dir:
             logger.info("Running whisperx via uvx...")
@@ -123,21 +139,21 @@ class ExtractWordsFromAudio(EventsTransform):
                 compute_type,
                 "--batch_size",
                 "16",
-                "--align_model",
-                "WAV2VEC2_ASR_LARGE_LV60K_960H" if language == "english" else "",
                 "--output_dir",
                 output_dir,
                 "--output_format",
                 "json",
             ]
-            cmd = [c for c in cmd if c]  # remove empty args
+            # Fora do inglês o whisperx escolhe o modelo de alinhamento do idioma sozinho.
+            if language == "english":
+                cmd += ["--align_model", "WAV2VEC2_ASR_LARGE_LV60K_960H"]
             env = {k: v for k, v in os.environ.items() if k != "MPLBACKEND"}
             result = subprocess.run(cmd, capture_output=True, text=True, env=env)
             if result.returncode != 0:
                 raise RuntimeError(f"whisperx failed:\n{result.stderr}")
 
             json_path = Path(output_dir) / f"{wav_filename.stem}.json"
-            transcript = json.loads(json_path.read_text())
+            transcript = json.loads(json_path.read_text(encoding="utf-8"))
 
         words = []
         for i, segment in enumerate(transcript["segments"]):

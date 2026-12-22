@@ -36,7 +36,7 @@ from neuralset.events.transforms import (
 )
 from neuralset.events.utils import standardize_events
 
-from tribev2.eventstransforms import ExtractWordsFromAudio
+from tribev2.eventstransforms import DEFAULT_LANGUAGE, ExtractWordsFromAudio
 from tribev2.main import TribeExperiment
 
 VALID_SUFFIXES: dict[str, set[str]] = {
@@ -64,7 +64,7 @@ def download_file(url: str, path: str | Path) -> Path:
 
 
 def get_audio_and_text_events(
-    events: pd.DataFrame, audio_only: bool = False
+    events: pd.DataFrame, audio_only: bool = False, language: str = DEFAULT_LANGUAGE
 ) -> pd.DataFrame:
     """Run the audio/video-to-text pipeline on an events DataFrame.
 
@@ -80,7 +80,7 @@ def get_audio_and_text_events(
     if not audio_only:
         transforms.extend(
             [
-                ExtractWordsFromAudio(),
+                ExtractWordsFromAudio(language=language),
                 AddText(),
                 AddSentenceToWords(max_unmatched_ratio=0.05),
                 AddContextToWords(
@@ -198,9 +198,15 @@ class TribeModel(TribeExperiment):
         else:
             from huggingface_hub import hf_hub_download
 
-            repo_id = str(checkpoint_dir)
+            repo_id = checkpoint_dir.as_posix()  # str() daria "facebook\tribev2" no Windows
             config_path = hf_hub_download(repo_id, "config.yaml")
             ckpt_path = hf_hub_download(repo_id, checkpoint_name)
+        # O config publicado traz pathlib.PosixPath, que não instancia no Windows.
+        yaml.add_constructor(
+            "tag:yaml.org,2002:python/object/apply:pathlib.PosixPath",
+            lambda loader, node: Path(*loader.construct_sequence(node)),
+            Loader=yaml.UnsafeLoader,
+        )
         with open(config_path, "r") as f:
             config = ConfDict(yaml.load(f, Loader=yaml.UnsafeLoader))
         for modality in ["text", "audio", "video"]:
