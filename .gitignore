@@ -33,3 +33,14 @@ wandb/
 
 # OS
 .DS_Store
+
+# Experimento EN x PT: áudios (licença só não comercial), previsões e cache
+/audios/
+/tentativas/
+/resultados/
+/experimento/
+/colab/
+/cache_antigo/
+/previsao.npy
+/cerebro.png
+/teste.txt

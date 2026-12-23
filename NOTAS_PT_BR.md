@@ -11,13 +11,14 @@ A pergunta é: **a mesma frase, dita em inglês e em português, gera mapas cere
 Se o modelo capta o significado, "O cachorrinho correu pelo parque" deveria se parecer mais com
 "The little dog ran across the park" do que com frases em inglês sobre outros assuntos.
 
-São 5 pares de frases, e o [experimento_pt_en.py](experimento_pt_en.py) faz o seguinte:
+As frases estão em [frases.py](frases.py), em três conjuntos aninhados: as 5 primeiras, as 20 primeiras e as 50.
+O caminho é este:
 
-1. Transforma cada frase em fala.
+1. Transforma cada frase em fala, com a mesma voz nas duas línguas.
 2. Transcreve a fala com o WhisperX, que marca o tempo de cada palavra.
 3. Prevê o sinal BOLD com o TRIBE v2 e tira a média no tempo: um mapa por frase.
 4. Monta a matriz de correlação EN × PT. A diagonal é a mesma frase nas duas línguas.
-5. Faz um teste de permutação com os 120 pareamentos possíveis, para ver se a diagonal se destaca do acaso.
+5. Faz um teste de permutação com pareamentos embaralhados, para ver se a diagonal se destaca do acaso.
 
 ## Primeiro resultado
 
@@ -36,7 +37,8 @@ Esse valor subtrai de cada mapa a média do seu idioma. A primeira versão da an
 | `TRIBE_LANG=portuguese` sozinho dava erro | O neuralset não tem modelo spaCy para português. O remendo só existia no script do experimento e agora está no `tribev2` | Resolvido |
 | Fora do inglês, o WhisperX recusava o comando | O código deixava `--align_model` sem valor. Agora a opção só vai em inglês, e nos outros idiomas o WhisperX escolhe o modelo | Resolvido |
 | Erros no Windows e sem placa NVIDIA | `float16` não roda em CPU, `facebook/tribev2` virava `facebook\tribev2`, o config trazia caminhos de Linux e as figuras reabriam um arquivo temporário | Resolvido |
-| Voz do gTTS com qualidade baixa | Na frase 4 o WhisperX ouviu "tocou **o** violão". Nas outras nove frases, fora os acentos, a transcrição bateu com o texto | Em aberto |
+| Voz do gTTS com qualidade baixa | Trocada pelo XTTS v2, com a mesma voz nas duas línguas. Cada áudio passa por WER e por maior pausa, e o reprovado é refeito com outra semente | Resolvido, com avisos em algumas frases |
+| Pausas dentro da frase | O WER não percebe silêncio, e duas pausas de 0,5 s já mudam o mapa. Por isso há um limite de 0,3 s | Resolvido |
 
 Como confirmamos o caso dos acentos:
 
@@ -66,13 +68,44 @@ Não serviam. Elas saíram iguais porque reaproveitaram do cache os mesmos vetor
 
 - São só 5 pares de frases curtas. O menor p possível é 1/120 = 0,008, e um p alto não prova que o efeito não existe.
 - As três versões da matriz usam os mesmos dados, então não contam como três evidências. É preciso escolher a principal **antes** de rodar os áudios novos.
-- O resultado com áudios novos deve ser comparado com a linha em negrito, e não com 0,442.
+- Os resultados com os áudios novos devem ser comparados com a linha em negrito, e não com 0,442.
 
-## O que ainda falta
+## Resultados com a mesma voz nas duas línguas
 
-- Gerar os 10 áudios com a **mesma voz** nas duas línguas (XTTS v2) ou gravar as frases.
-- Medir a qualidade de cada áudio com o WER. Com frases de 5 a 9 palavras, um único erro já passa de 10%.
-- Refazer as previsões com os áudios novos e gerar as matrizes de novo.
+- [Relatório 1: 5 frases](relatorios/5_frases.md)
+- [Relatório 2: 20 frases](relatorios/20_frases.md)
+- [Relatório 3: 50 frases, o resultado principal](relatorios/50_frases.md)
+- [Régua: o que muda o mapa e o que não muda](relatorios/regua.md)
+- [Plano registrado antes das rodadas de 20 e 50](relatorios/plano_20_e_50.md)
+
+**Resumo:** com 50 frases, o mapa previsto de uma frase em inglês se parece mais com o da sua tradução do que com o de outra frase (p = 0,0001, já
+descontando o tamanho das frases). O efeito é pequeno, vem com o texto e não foi detectado só com o áudio. São previsões de um modelo, não medidas de
+cérebros reais.
+
+**Problemas encontrados:** frases diferentes também têm mapas parecidos quando têm a mesma duração ou a mesma estrutura (tipo de sujeito e tempo verbal).
+
+- **Duração:** sem descontar o tamanho, o teste se engana em 22 a 84% das vezes. Descontando, 5%. Use sempre a conta que desconta o tamanho.
+- **Estrutura:** explica uma parte da semelhança, mas não toda. Comparando só frases de mesma estrutura, a tradução ainda ganha (p = 0,009).
+
+## Como refazer o experimento
+
+```powershell
+python gerar_e_escolher.py 50
+```
+
+```powershell
+python experimento_pt_en.py 50
+```
+
+```powershell
+python robustez.py 50
+```
+
+O primeiro gera só os áudios que faltam em `audios/` e refaz os reprovados. O segundo prevê e monta tabelas e figura em
+`resultados/50_frases/`. O terceiro tenta derrubar o resultado. Para usar gravações suas, ponha em `audios/` arquivos com os mesmos nomes (`en_1.wav`, `pt_1.m4a`...):
+o programa percebe a troca e refaz só o que depende deles.
+
+A voz é do XTTS v2, cuja licença (CPML) só permite uso não comercial. Por isso os áudios não estão no repositório.
 
 ## Como usar em português
 
@@ -91,10 +124,14 @@ previsao, segmentos = model.predict(events=eventos)
 ```
 
 Se trocar um áudio, apague o `.tsv` ao lado dele e a pasta `cache`. Senão a transcrição e os vetores antigos são reaproveitados.
-O `experimento_pt_en.py` também reaproveita os `previsao.npy` da pasta `experimento`: enquanto os antigos estiverem lá, ele repete o p = 0,442.
+O `experimento_pt_en.py` já cuida disso sozinho.
 
 Para conferir a parte de português sem rodar os modelos pesados:
 
 ```powershell
 python tests/test_portugues.py
+```
+
+```powershell
+python tests/test_analise.py
 ```

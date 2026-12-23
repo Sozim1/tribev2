@@ -106,6 +106,13 @@ class ExtractWordsFromAudio(EventsTransform):
 
     @staticmethod
     def _get_transcript_from_audio(wav_filename: Path, language: str) -> pd.DataFrame:
+        return ExtractWordsFromAudio._get_transcripts([wav_filename], language)[0]
+
+    @staticmethod
+    def _get_transcripts(
+        wav_filenames: list[Path], language: str
+    ) -> list[pd.DataFrame]:
+        """Transcribe several files with one whisperx call. File stems must be unique."""
         import json
         import os
         import subprocess
@@ -125,7 +132,7 @@ class ExtractWordsFromAudio(EventsTransform):
             cmd = [
                 "uvx",
                 "whisperx",
-                str(wav_filename),
+                *map(str, wav_filenames),
                 "--model",
                 "large-v3",
                 "--language",
@@ -149,9 +156,16 @@ class ExtractWordsFromAudio(EventsTransform):
             if result.returncode != 0:
                 raise RuntimeError(f"whisperx failed:\n{result.stderr}")
 
-            json_path = Path(output_dir) / f"{wav_filename.stem}.json"
-            transcript = json.loads(json_path.read_text(encoding="utf-8"))
+            transcripts = [
+                json.loads(
+                    (Path(output_dir) / f"{f.stem}.json").read_text(encoding="utf-8")
+                )
+                for f in wav_filenames
+            ]
+        return [ExtractWordsFromAudio._words_to_df(t) for t in transcripts]
 
+    @staticmethod
+    def _words_to_df(transcript: dict) -> pd.DataFrame:
         words = []
         for i, segment in enumerate(transcript["segments"]):
             sentence = segment["text"]

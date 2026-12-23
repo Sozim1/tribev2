@@ -1,134 +1,156 @@
 """Experimento: o TRIBE v2 prevê o mesmo padrão cerebral pra mesma frase em inglês e em português?
 
-Pra cada frase, em cada idioma (tudo fica em experimento/<idioma>_<n>/):
-  1. gTTS transforma o texto em fala                      -> audio.mp3  (dá pra ouvir)
-  2. whisperx transcreve e marca o tempo de cada palavra  -> audio.tsv  (dá pra abrir no Excel)
-  3. TRIBE v2 prevê o sinal BOLD (segundos x 20484 pontos) -> previsao.npy
-  4. média no tempo -> um "mapa" do córtex por frase
+    python experimento_pt_en.py        todas as frases
+    python experimento_pt_en.py 20     só as 20 primeiras
 
-Comparação (correlação de Pearson entre os 20484 pontos):
-  Toda fala ativa o córtex auditivo, então quaisquer duas frases já saem parecidas.
-  Por isso subtraímos o mapa médio de cada idioma e comparamos só o que é próprio
-  de cada frase. Pergunta: a frase 1 em PT se parece mais com a frase 1 em EN do que
-  com as outras frases em EN? O teste de permutação diz se isso pode ser só acaso.
+  1. verificar_audios.py prepara os áudios de audios/ e transcreve cada um com o tempo de cada palavra.
+  2. O TRIBE v2 prevê o sinal BOLD (segundos x 20484 pontos) a partir do áudio, um processo por idioma.
+  3. A média no tempo dá um "mapa" do córtex por frase.
+  4. A matriz de correlação EN x PT sai em três versões. Toda fala ativa o córtex auditivo, então os mapas brutos
+     são todos parecidos; subtrair uma média deixa só o que é próprio de cada frase.
+  5. O teste de permutação compara a média da diagonal (mesma frase) com pareamentos embaralhados.
+
+As previsões ficam em resultados/ e são reaproveitadas; as tabelas e figuras, em resultados/<n>_frases/.
+A conta principal subtrai a média de cada idioma e foi escolhida antes de rodar os áudios do XTTS. Sozinha ela não serve de prova, porque
+frases de mesma duração têm mapas parecidos: vale a versão "descontando o tamanho" (a partir de 20 frases). As outras são de apoio.
 """
 import itertools
-from pathlib import Path
+import math
+import sys
 
-import teste_cpu  # ajusta PATH/symlinks do Windows e traz a config de CPU
-
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from gtts import gTTS
 
-from tribev2.demo_utils import get_audio_and_text_events
+import verificar_audios
+from frases import FRASES
+from grafico import esperado_x_aconteceu
+from verificar_audios import AQUI, IDIOMAS, SAIDA, nomes, pasta, por_idioma, quantas_frases
 
-FRASES = [  # (inglês, português) — pode editar à vontade
-    ("The little dog ran across the park.", "O cachorrinho correu pelo parque."),
-    ("My mother is cooking dinner in the kitchen.", "Minha mãe está cozinhando o jantar na cozinha."),
-    ("The sun is very hot in the summer.", "O sol é muito quente no verão."),
-    ("He played the guitar and everyone started to sing.", "Ele tocou violão e todo mundo começou a cantar."),
-    ("I need to pay the bill before Friday.", "Preciso pagar a conta antes de sexta-feira."),
-]
-IDIOMAS = {"en": ("english", "com"), "pt": ("portuguese", "com.br")}  # nome no whisperx, sotaque do gTTS
+SORTEIOS = 10_000
+ENTRADAS = {"": None, "_texto": "Audio", "_audio": "Word"}  # sufixo do arquivo: tipo de evento que o modelo deixa de receber
 
 
-def prever(model, texto, lang, pasta):
-    """Texto -> fala -> palavras com tempo -> previsão BOLD. Reaproveita o que já foi calculado."""
-    pasta.mkdir(parents=True, exist_ok=True)
-    frase_txt = pasta / "frase.txt"
-    if frase_txt.exists() and frase_txt.read_text(encoding="utf-8") != texto:
-        for f in pasta.iterdir():  # a frase mudou: refaz tudo dessa pasta
-            f.unlink()
-    saida = pasta / "previsao.npy"
-    if saida.exists():
-        return np.load(saida)
-    frase_txt.write_text(texto, encoding="utf-8")
+def prever(n, lang):
+    """Só prevê o que falta. O verificar_audios.py já apagou o .npy de todo áudio que mudou."""
+    def vale(nome):
+        mapas = [SAIDA / f"{nome}{s}.npy" for s in ENTRADAS]
+        transcrito = (SAIDA / f"{nome}.tsv").stat().st_mtime  # se alguém corrigir o .tsv à mão, o mapa é refeito
+        return all(m.exists() and m.stat().st_mtime >= transcrito for m in mapas)
 
-    idioma, sotaque = IDIOMAS[lang]
-    audio = pasta / "audio.mp3"
-    gTTS(texto, lang=lang, tld=sotaque).save(str(audio))
-    evento = {"type": "Audio", "filepath": str(audio), "start": 0, "timeline": "default", "subject": "default"}
-    eventos = get_audio_and_text_events(pd.DataFrame([evento]), language=idioma)
-    palavras = eventos.loc[eventos.type == "Word", "text"].tolist()
-    print(f"  [{lang}] o whisperx ouviu: {' '.join(palavras)}")
+    faltam = [nome for nome in nomes(lang, n) if not vale(nome)]
+    if not faltam:
+        return
+    import teste_cpu
+    from tribev2.demo_utils import get_audio_and_text_events
 
-    preds, _ = model.predict(events=eventos, verbose=False)
-    assert preds.ndim == 2 and preds.shape[1] == 20484, preds.shape
-    np.save(saida, preds)
-    return preds
-
-
-def correlacao(a, b):
-    return float(np.corrcoef(a, b)[0, 1])
+    model = teste_cpu.carregar_modelo(AQUI / "cache")
+    # Cada frase é uma "timeline" própria: o contexto de uma não vaza para a outra, e todas vão numa previsão só.
+    eventos = pd.concat([get_audio_and_text_events(pd.DataFrame([{
+        "type": "Audio", "filepath": str(SAIDA / f"{nome}.wav"), "start": 0, "timeline": nome, "subject": "default",
+    }])) for nome in faltam], ignore_index=True)
+    for sufixo, fora in ENTRADAS.items():
+        preds, segmentos = model.predict(events=eventos[eventos.type != fora], verbose=False)
+        assert preds.ndim == 2 and preds.shape[1] == 20484, preds.shape
+        dono = np.array([s.ns_events[0].timeline for s in segmentos])
+        for nome in faltam:
+            assert (dono == nome).any(), f"{nome}{sufixo} ficou sem previsão"
+            np.save(SAIDA / f"{nome}{sufixo}.npy", preds[dono == nome])
+        print(f"{lang}{sufixo}: {len(faltam)} frases, {len(preds)} segundos previstos", flush=True)
 
 
-def main():
-    aqui = Path(__file__).parent
-    base = aqui / "experimento"
-    model = teste_cpu.carregar_modelo(aqui / "cache")
+def matrizes(en, pt):
+    """Correlação de Pearson entre cada mapa EN (linhas) e cada mapa PT (colunas), nas três versões."""
+    n, geral = len(en), np.vstack([en, pt]).mean(axis=0)
+    versoes = {
+        "bruta": ("mapas brutos", en, pt),
+        "media_geral": ("menos a média de todas as frases", en - geral, pt - geral),
+        "media_idioma": ("menos a média de cada idioma", en - en.mean(axis=0), pt - pt.mean(axis=0)),
+    }
+    return {k: (titulo, np.corrcoef(e, p)[:n, n:]) for k, (titulo, e, p) in versoes.items()}
 
-    mapas = {"en": [], "pt": []}
-    for i, par in enumerate(FRASES, 1):
-        print(f"Frase {i}:")
-        for lang, texto in zip(("en", "pt"), par):
-            preds = prever(model, texto, lang, base / f"{lang}_{i}")
-            print(f"  [{lang}] previsão: {preds.shape[0]} s x {preds.shape[1]} pontos do córtex")
-            mapas[lang].append(preds.mean(axis=0))
-    en, pt = np.stack(mapas["en"]), np.stack(mapas["pt"])
-    n = len(FRASES)
 
-    # Sem tirar a média: tudo parecido, porque toda fala ativa o córtex auditivo.
-    bruto = np.array([[correlacao(e, p) for p in pt] for e in en])
-    # Tirando o mapa médio de cada idioma: sobra só o que é específico de cada frase.
-    # (Separado por idioma pra diferença geral EN x PT — voz, língua — não contaminar a comparação.)
-    matriz = np.array([[correlacao(e, p) for p in pt - pt.mean(axis=0)] for e in en - en.mean(axis=0)])
+def permutacao(matriz):
+    """Média da diagonal, p e a média de cada pareamento embaralhado. Até 7 frases o p é exato; acima, por sorteio."""
+    n = len(matriz)
+    if math.factorial(n) <= SORTEIOS:
+        linhas = np.array(list(itertools.permutations(range(n))))
+    else:
+        linhas = np.random.default_rng(0).permuted(np.tile(np.arange(n), (SORTEIOS + 1, 1)), axis=1)
+        linhas[0] = np.arange(n)  # o pareamento verdadeiro também conta, senão o p poderia dar zero
+    medias = matriz[linhas, np.arange(n)].mean(axis=1)
+    diagonal = matriz.diagonal().mean()
+    return diagonal, float(np.mean(medias >= diagonal - 1e-12)), medias
 
-    certos = np.diag(matriz).mean()
-    trocados = matriz[~np.eye(n, dtype=bool)].mean()
-    # Teste de permutação exato: embaralha qual frase PT casa com qual EN (5! = 120 jeitos).
-    perms = [matriz[np.arange(n), list(p)].mean() for p in itertools.permutations(range(n))]
-    p_valor = float(np.mean(np.array(perms) >= certos - 1e-12))
-    assert matriz.shape == (n, n) and 0 < p_valor <= 1
 
-    rot_en, rot_pt = [f"EN {i}" for i in range(1, n + 1)], [f"PT {i}" for i in range(1, n + 1)]
-    pd.DataFrame(matriz, index=rot_en, columns=rot_pt).round(3).to_csv(base / "matriz_correlacao.csv")
-    pd.DataFrame(bruto, index=rot_en, columns=rot_pt).round(3).to_csv(base / "matriz_correlacao_bruta.csv")
+def sem_tamanho(mapas, tamanhos):
+    """Tira de cada ponto do córtex o que uma reta sobre os tamanhos explica (a média sai junto)."""
+    x = np.column_stack([np.ones(len(mapas)), tamanhos])
+    return mapas - x @ np.linalg.lstsq(x, mapas, rcond=None)[0]
 
-    print("\n=== RESULTADO ===")
-    print(f"Sem tirar a média, mesma frase EN x PT: r = {np.diag(bruto).mean():.2f} "
-          f"(frases diferentes: r = {bruto[~np.eye(n, dtype=bool)].mean():.2f})")
-    print("Tirando a média (só o que é próprio de cada frase):")
-    print(pd.DataFrame(matriz, index=rot_en, columns=rot_pt).round(2))
-    print(f"Mesma frase (diagonal):      r médio = {certos:.2f}")
-    print(f"Frases trocadas (fora dela): r médio = {trocados:.2f}")
-    print(f"p-valor (permutação, 120 combinações) = {p_valor:.3f}")
-    print("p < 0.05 -> a tradução se parece mais com a original do que o acaso explicaria.")
 
-    # Figura 1: a matriz.
-    fig, ax = plt.subplots(figsize=(5, 4.5))
-    im = ax.imshow(matriz, cmap="RdBu_r", vmin=-1, vmax=1)
-    for (r, c), v in np.ndenumerate(matriz):
-        ax.text(c, r, f"{v:.2f}", ha="center", va="center", fontsize=9)
-    ax.set_xticks(range(n), rot_pt)
-    ax.set_yticks(range(n), rot_en)
-    ax.set_title(f"EN x PT (diagonal = mesma frase)\np = {p_valor:.3f}")
-    fig.colorbar(im, ax=ax, label="correlação (r)")
-    fig.savefig(base / "matriz_correlacao.png", dpi=120, bbox_inches="tight")
+def carregar(n, sufixo=""):
+    return [np.stack([np.load(SAIDA / f"{nome}{sufixo}.npy").mean(axis=0) for nome in nomes(lang, n)]) for lang in IDIOMAS]
 
-    # Figura 2: o mapa médio de cada frase no córtex, inglês em cima e português embaixo.
+
+def tamanhos(n, lang):
+    """Duração do áudio, segundos previstos, palavras e letras de cada frase."""
+    import soundfile
+
+    coluna = list(IDIOMAS).index(lang)
+    return np.array([[soundfile.info(SAIDA / f"{nome}.wav").duration, len(np.load(SAIDA / f"{nome}.npy")),
+                      len(par[coluna].split()), len(par[coluna])] for nome, par in zip(nomes(lang, n), FRASES)])
+
+
+def analisar(n):
+    en, pt = carregar(n)
+    destino = pasta(n)
+    versoes = matrizes(en, pt)
+    if n >= 20:  # com menos frases, a regressão consumiria quase todos os dados
+        for sufixo, titulo in (("", "principal"), ("_texto", "só o texto"), ("_audio", "só o áudio")):
+            limpos = [sem_tamanho(m, tamanhos(n, lang)) for m, lang in zip(carregar(n, sufixo), IDIOMAS)]
+            versoes[f"sem_tamanho{sufixo}"] = (f"{titulo}, descontando o tamanho", np.corrcoef(*limpos)[:n, n:])
+        versoes["novas"] = ("principal, sem as 5 frases já vistas", matrizes(en[5:], pt[5:])["media_idioma"][1])
+    for sufixo, titulo in (("_texto", "só o texto"), ("_audio", "só o áudio")):
+        versoes[sufixo[1:]] = (titulo, matrizes(*carregar(n, sufixo))["media_idioma"][1])
+    resumo, testes = [], {}
+    for nome, (titulo, matriz) in versoes.items():
+        diagonal, p, embaralhadas = testes[nome] = permutacao(matriz)
+        k = len(matriz)
+        lugar = (matriz > matriz.diagonal()[:, None]).sum(axis=1) + 1  # 1 = a tradução foi a mais parecida
+        resumo.append({"versão": titulo, "diagonal": diagonal, "fora": matriz[~np.eye(k, dtype=bool)].mean(), "p": p,
+                       "acertos": int((lugar == 1).sum()), "lugar médio": lugar.mean()})
+        frases = range(n - k + 1, n + 1)
+        pd.DataFrame(matriz, index=[f"EN {i}" for i in frases], columns=[f"PT {i}" for i in frases]).round(3).to_csv(destino / f"matriz_{nome}.csv")
+    tabela = pd.DataFrame(resumo)
+    tabela.to_csv(destino / "resumo.csv", index=False, encoding="utf-8-sig")
+    print(tabela.round(3).to_string(index=False))
+
+    rotulos = {"media_idioma": "texto + áudio\n(principal)", "sem_tamanho": "texto + áudio,\nsem o tamanho",
+               "sem_tamanho_texto": "só o texto,\nsem o tamanho", "sem_tamanho_audio": "só o áudio,\nsem o tamanho"}
+    if n < 20:
+        rotulos = {"media_idioma": "texto + áudio\n(principal)", "texto": "só o texto", "audio": "só o áudio"}
+    esperado_x_aconteceu(versoes["media_idioma"][1], *testes["media_idioma"],
+                         {rotulos[k]: testes[k] for k in rotulos if k in testes}, destino / "esperado_x_aconteceu.png")
+    if n <= 5:  # com mais frases a figura fica ilegível
+        cerebros(en, pt, destino)
+
+
+def cerebros(en, pt, destino):
     from tribev2.plotting import PlotBrain
 
     fig = PlotBrain(mesh="fsaverage5").plot_timesteps(
         {"Inglês": en, "Português": pt}, cmap="fire", norm_percentile=99, vmin=0.6, alpha_cmap=(0, 0.2)
     )
-    titulos = [t for t in fig.texts if t.get_text().startswith("t=")]
-    for i, t in enumerate(titulos, 1):  # o plot_timesteps rotula por segundo; aqui cada coluna é uma frase
-        t.set_text(f"frase {i}")
-    fig.savefig(base / "cerebros_en_pt.png", dpi=120, bbox_inches="tight")
-    print(f"\nArquivos em {base}")
+    for i, t in enumerate((t for t in fig.texts if t.get_text().startswith("t=")), 1):
+        t.set_text(f"frase {i}")  # o plot_timesteps rotula por segundo; aqui cada coluna é uma frase
+    fig.savefig(destino / "cerebros_en_pt.png", dpi=120, bbox_inches="tight")
+
+
+def main(n):
+    verificar_audios.main(n)
+    por_idioma(__file__, n, juntos=False)  # um de cada vez: cada processo carrega o LLaMA inteiro na memória
+    analisar(n)
 
 
 if __name__ == "__main__":  # obrigatório no Windows quando o PyTorch abre processos
-    main()
+    prever(quantas_frases(), sys.argv[2]) if len(sys.argv) > 2 else main(quantas_frases())
