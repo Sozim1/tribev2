@@ -1,7 +1,7 @@
 # TRIBE v2 em português: notas do experimento
 
 Registro do que queríamos testar, do que deu errado, do que foi investigado e do que já está resolvido.
-Última atualização: 22/12/2026.
+Última atualização: 27/12/2026.
 
 ## O que queríamos testar
 
@@ -33,7 +33,7 @@ Esse valor subtrai de cada mapa a média do seu idioma. A primeira versão da an
 |---|---|---|
 | O WhisperX transcrevia o português como se fosse inglês | Vale para o código original da Meta, que não tem português. Nas nossas execuções o idioma já ia como `pt` | Resolvido |
 | O LLaMA recebia texto errado | Sim, mas por causa dos **acentos**. O JSON do WhisperX é UTF-8 e o Windows o lia como cp1252: "mãe está" virava "mÃ£e estÃ¡". Afetou 3 das 5 frases em português (2, 3 e 4) | Resolvido |
-| Os vetores do LLaMA não correspondiam às palavras | Este foi o **maior problema**, e vale também para o inglês. Em lote, o tokenizador do `unsloth/Llama-3.2-3B` preenche as frases curtas à esquerda, mas o neuralset corta à direita. A palavra acabava com o vetor de outra posição. Agora processamos uma palavra por vez (`batch_size = 1` no `teste_cpu.py`) | Resolvido |
+| Os vetores do LLaMA não correspondiam às palavras | Este foi o **maior problema**, e atingia as duas línguas. Ele aparece com a cópia do LLaMA que usamos, `unsloth/Llama-3.2-3B`: em lote, ela completa as frases curtas com um símbolo que o neuralset não reconhece como preenchimento. Nada era descartado, e o vetor da palavra virava uma média com esse símbolo e com palavras anteriores. Não testamos se isso acontece com o modelo original da Meta. Agora processamos uma palavra por vez (`batch_size = 1` no `teste_cpu.py`) | Resolvido |
 | `TRIBE_LANG=portuguese` sozinho dava erro | O neuralset não tem modelo spaCy para português. O remendo só existia no script do experimento e agora está no `tribev2` | Resolvido |
 | Fora do inglês, o WhisperX recusava o comando | O código deixava `--align_model` sem valor. Agora a opção só vai em inglês, e nos outros idiomas o WhisperX escolhe o modelo | Resolvido |
 | Erros no Windows e sem placa NVIDIA | `float16` não roda em CPU, `facebook/tribev2` virava `facebook\tribev2`, o config trazia caminhos de Linux e as figuras reabriam um arquivo temporário | Resolvido |
